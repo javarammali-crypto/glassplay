@@ -9,6 +9,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.aspectRatio
+import com.glassplay.app.ui.components.ProgressLine
+import com.glassplay.app.ui.components.GlassDialog
+import com.glassplay.app.ui.components.bounceClick
+import com.glassplay.app.ui.components.formatDuration
+import com.glassplay.app.ui.theme.glassDark
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -131,6 +137,7 @@ fun HomeScreen(
                     val (addon, cat) = rows.first()
                     Hero(addon, cat, scrolledPx = { if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset else 0 }, onOpen, onPlay)
                 }
+                item(key = "continue") { ContinueWatching(onPlay, onOpen) }
                 // The first catalog again as a ranked list, when it's a popularity list.
                 val (firstAddon, firstCat) = rows.first()
                 if (firstCat.id == "top") {
@@ -280,15 +287,15 @@ private fun Hero(
                 pager.animateScrollToPage((pager.currentPage + 1) % items.size, animationSpec = tween(700))
             }
 
+            // The banner stays put as the page scrolls; only its picture drifts, inside it.
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(heroHeight)
-                    .graphicsLayer { translationY = scrolledPx() * 0.45f }
+                    .clip(RoundedCornerShape(0.dp))
             ) {
                 HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
                     val item = items[page]
-                    val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
                     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp))) {
                         Artwork(
                             item.background ?: item.poster,
@@ -296,7 +303,7 @@ private fun Hero(
                                 .fillMaxSize()
                                 .graphicsLayer {
                                     // The picture moves slower than the page, for depth.
-                                    translationX = offset * size.width * 0.35f
+                                    translationY = scrolledPx() * 0.4f
                                 },
                             contentDescription = item.name,
                             onLoaded = { bitmap ->
@@ -438,5 +445,76 @@ private fun EmptyHome(onGoAddons: () -> Unit) {
         )
         Spacer(Modifier.height(20.dp))
         GlassButton("Open add-ons", onClick = onGoAddons, primary = true)
+    }
+}
+
+/** Titles stopped part-way, newest first; tap to carry on, hold to take one off. */
+@Composable
+private fun ContinueWatching(onPlay: (String, String) -> Unit, onOpen: (String, String) -> Unit) {
+    val points by Graph.resume.points.collectAsState()
+    val entries = remember(points) { Graph.resume.continueWatching(points).take(20) }
+    var menuFor by remember { mutableStateOf<com.glassplay.app.data.ResumeTitle?>(null) }
+    if (entries.isEmpty()) return
+    Column {
+        SectionHeader("Continue watching")
+        androidx.compose.foundation.lazy.LazyRow(
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(entries.size, key = { entries[it].second.title!!.metaId }) { i ->
+                val point = entries[i].second
+                val t = point.title!!
+                Column(
+                    Modifier
+                        .width(250.dp)
+                        .bounceClick(onLongClick = { menuFor = t }) { onPlay(t.type, t.metaId) }
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(14.dp))
+                    ) {
+                        Artwork(t.background ?: t.poster, Modifier.fillMaxSize(), contentDescription = t.name)
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.7f))))
+                        Box(
+                            Modifier.align(Alignment.Center).size(44.dp).glassDark(CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, "Resume", tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
+                        ProgressLine(
+                            point.fraction,
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
+                            height = 3.dp,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(t.name, style = GlassType.callout, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        listOfNotNull(t.episodeLabel, point.durationMs.takeIf { it > 0 }?.let { "${formatDuration(point.remainingMs)} left" })
+                            .joinToString("   "),
+                        style = GlassType.caption,
+                        color = TextSecondary,
+                    )
+                }
+            }
+        }
+    }
+    menuFor?.let { t ->
+        GlassDialog(onDismiss = { menuFor = null }) {
+            Text(t.name, style = GlassType.title2, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(18.dp))
+            GlassButton("Resume", primary = true, icon = Icons.Rounded.PlayArrow, onClick = { menuFor = null; onPlay(t.type, t.metaId) }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            GlassButton("Details", icon = Icons.Rounded.Info, onClick = { menuFor = null; onOpen(t.type, t.metaId) }, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            GlassButton(
+                "Remove from Continue watching",
+                onClick = { menuFor = null; Graph.resume.removeTitle(t.metaId) },
+                contentColor = com.glassplay.app.ui.theme.Danger,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }

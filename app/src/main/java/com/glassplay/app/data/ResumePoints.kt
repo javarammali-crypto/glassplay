@@ -6,8 +6,19 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** What was playing, so Continue Watching can show it. */
+data class ResumeTitle(
+    val metaId: String,
+    val type: String,
+    val name: String,
+    val poster: String?,
+    val background: String?,
+    /** "S2 E5", for episodes. */
+    val episodeLabel: String?,
+)
+
 /** Where playback of one movie or episode stopped. */
-data class ResumePoint(val positionMs: Long, val durationMs: Long, val updatedAt: Long) {
+data class ResumePoint(val positionMs: Long, val durationMs: Long, val updatedAt: Long, val title: ResumeTitle? = null) {
     val fraction: Float get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val remainingMs: Long get() = (durationMs - positionMs).coerceAtLeast(0)
 }
@@ -30,13 +41,27 @@ class ResumePoints(private val prefs: SharedPreferences) {
 
     fun get(videoId: String): ResumePoint? = _points.value[videoId]
 
+    /** For Continue Watching: the latest unfinished video of each title, newest first. */
+    fun continueWatching(points: Map<String, ResumePoint>): List<Pair<String, ResumePoint>> =
+        points.entries.filter { it.value.title != null }
+            .sortedByDescending { it.value.updatedAt }
+            .distinctBy { it.value.title!!.metaId }
+            .map { it.key to it.value }
+
+    /** Takes a title off Continue Watching (every episode of it). */
     @Synchronized
-    fun save(videoId: String, positionMs: Long, durationMs: Long) {
+    fun removeTitle(metaId: String) {
+        _points.value = _points.value.filterValues { it.title?.metaId != metaId }
+        persist()
+    }
+
+    @Synchronized
+    fun save(videoId: String, positionMs: Long, durationMs: Long, title: ResumeTitle? = null) {
         val nearEnd = durationMs > 0 && positionMs >= durationMs - maxOf(durationMs / 20, 60_000L)
         _points.value = if (positionMs < MIN_POSITION_MS || nearEnd) {
             _points.value - videoId
         } else {
-            (_points.value + (videoId to ResumePoint(positionMs, durationMs, System.currentTimeMillis())))
+            (_points.value + (videoId to ResumePoint(positionMs, durationMs, System.currentTimeMillis(), title ?: _points.value[videoId]?.title)))
                 .entries.sortedByDescending { it.value.updatedAt }.take(MAX_POINTS).associate { it.key to it.value }
         }
         persist()
@@ -50,7 +75,16 @@ class ResumePoints(private val prefs: SharedPreferences) {
 
     private fun persist() {
         val o = JSONObject()
-        _points.value.forEach { (k, v) -> o.put(k, JSONObject().put("p", v.positionMs).put("d", v.durationMs).put("t", v.updatedAt)) }
+        _points.value.forEach { (k, v) ->
+            val j = JSONObject().put("p", v.positionMs).put("d", v.durationMs).put("t", v.updatedAt)
+            v.title?.let { t ->
+                j.put("m", t.metaId).put("ty", t.type).put("n", t.name)
+                t.poster?.let { j.put("po", it) }
+                t.background?.let { j.put("bg", it) }
+                t.episodeLabel?.let { j.put("ep", it) }
+            }
+            o.put(k, j)
+        }
         prefs.edit().putString(KEY, o.toString()).apply()
     }
 
@@ -58,7 +92,12 @@ class ResumePoints(private val prefs: SharedPreferences) {
         val o = JSONObject(prefs.getString(KEY, "{}") ?: "{}")
         buildMap {
             o.keys().forEach { k ->
-                o.optJSONObject(k)?.let { v -> put(k, ResumePoint(v.optLong("p"), v.optLong("d"), v.optLong("t"))) }
+                o.optJSONObject(k)?.let { v ->
+                    val title = v.str("m")?.let { m ->
+                        ResumeTitle(m, v.str("ty") ?: TYPE_MOVIE, v.str("n") ?: "", v.str("po"), v.str("bg"), v.str("ep"))
+                    }
+                    put(k, ResumePoint(v.optLong("p"), v.optLong("d"), v.optLong("t"), title))
+                }
             }
         }
     } catch (e: Exception) {

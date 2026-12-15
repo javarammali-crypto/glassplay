@@ -381,7 +381,19 @@ class PlayerActivity : ComponentActivity() {
             Graph.resume.clear(req.videoId)
             return
         }
-        Graph.resume.save(req.videoId, exo.currentPosition, duration)
+        Graph.resume.save(
+            req.videoId,
+            exo.currentPosition,
+            duration,
+            com.glassplay.app.data.ResumeTitle(
+                metaId = req.metaId,
+                type = req.type,
+                name = req.name,
+                poster = req.poster,
+                background = req.background,
+                episodeLabel = if (req.season != null && req.episode != null) "S${req.season} E${req.episode}" else null,
+            ),
+        )
     }
 
     override fun onStop() {

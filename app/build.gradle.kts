@@ -27,7 +27,9 @@ android {
         val firebase = Properties().apply {
             rootProject.file("firebase.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
         }
-        fun firebaseValue(key: String) = "\"" + (firebase.getProperty(key) ?: "").trim() + "\""
+        // -PnoAccounts builds without sign-in, for the screenshot run in CI.
+        val noAccounts = project.hasProperty("noAccounts")
+        fun firebaseValue(key: String) = "\"" + (if (noAccounts) "" else (firebase.getProperty(key) ?: "").trim()) + "\""
         buildConfigField("String", "FIREBASE_API_KEY", firebaseValue("apiKey"))
         buildConfigField("String", "FIREBASE_APP_ID", firebaseValue("appId"))
         buildConfigField("String", "FIREBASE_PROJECT_ID", firebaseValue("projectId"))

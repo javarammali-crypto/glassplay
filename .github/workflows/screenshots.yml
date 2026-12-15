@@ -1,9 +1,11 @@
 name: Screenshots
 
 # Runs the app in an emulator and captures the main screens, so the design can be
-# checked before a release. Started by hand; publishes nothing.
+# checked before a release. Runs on work-in-progress branches; publishes nothing.
 on:
   workflow_dispatch:
+  push:
+    branches: [ 'claude/**' ]
 
 jobs:
   screenshots:

@@ -7,7 +7,7 @@ import android.view.Display
 import com.glassplay.app.Graph
 import com.glassplay.app.data.MetaDetail
 import com.glassplay.app.data.PlaybackContext
-import com.glassplay.app.data.Tracking
+import com.glassplay.app.data.parseRuntimeMs
 import java.util.Locale
 
 /** What this phone and its connection can handle, for ranking streams. */
@@ -19,7 +19,7 @@ fun playbackContext(context: Context, meta: MetaDetail): PlaybackContext {
         measured > 0 -> measured
         else -> linkEstimateMbps(context)?.coerceAtMost(50.0) ?: 20.0
     }
-    val runtimeMs = Tracking.parseRuntimeMs(meta.runtime).takeIf { it > 0 }
+    val runtimeMs = parseRuntimeMs(meta.runtime).takeIf { it > 0 }
         ?: if (meta.isSeries) 45L * 60_000 else 120L * 60_000
     val hdrTypes = try {
         val display = context.getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)

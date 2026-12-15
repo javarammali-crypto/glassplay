@@ -197,6 +197,11 @@ class DownloadRepository(
         save(_items.value.filterNot { it.id == id })
     }
 
+    /** Removes every download of one movie or show. */
+    fun deleteTitle(metaId: String) {
+        _items.value.filter { it.metaId == metaId }.forEach { delete(it.id) }
+    }
+
     private fun startTorrent(id: String) {
         val item = _items.value.firstOrNull { it.id == id } ?: return
         val link = TorrentLink.parse(item.source)
@@ -335,3 +340,48 @@ class DownloadRepository(
         private const val KEY = "downloads"
     }
 }
+
+/** All the downloads of one movie or show, shown together in Downloads. */
+data class DownloadGroup(
+    val metaId: String,
+    val type: String,
+    val name: String,
+    val poster: String?,
+    val background: String?,
+    /** Episodes in watching order; a movie has one item (or a few copies). */
+    val items: List<DownloadItem>,
+) {
+    val isShow: Boolean get() = items.any { it.season != null || it.episode != null } || type == TYPE_SERIES
+    val active: List<DownloadItem> get() = items.filter { it.isActive }
+    val failed: Int get() = items.count { it.state == DownloadState.FAILED }
+    val done: Int get() = items.count { it.state == DownloadState.DONE }
+    val savedBytes: Long get() = items.filter { it.state == DownloadState.DONE }.sumOf { it.totalBytes }
+    val latest: Long get() = items.maxOf { it.createdAt }
+
+    /** Progress across the downloads still going. */
+    val activeProgress: Float
+        get() {
+            val a = active
+            val total = a.sumOf { it.totalBytes }
+            return if (total > 0) (a.sumOf { it.doneBytes }.toFloat() / total).coerceIn(0f, 1f) else 0f
+        }
+    val bytesPerSecond: Long get() = active.sumOf { it.bytesPerSecond }
+
+    /** Episodes by season, for a show's page. */
+    val seasons: List<Pair<Int, List<DownloadItem>>>
+        get() = items.groupBy { it.season ?: 0 }.toSortedMap(compareBy { if (it == 0) Int.MAX_VALUE else it })
+            .map { (s, list) -> s to list.sortedBy { it.episode ?: 0 } }
+}
+
+fun groupDownloads(items: List<DownloadItem>): List<DownloadGroup> =
+    items.groupBy { it.metaId }.map { (metaId, list) ->
+        val first = list.maxBy { it.createdAt }
+        DownloadGroup(
+            metaId = metaId,
+            type = first.type,
+            name = first.name,
+            poster = list.firstNotNullOfOrNull { it.poster },
+            background = list.firstNotNullOfOrNull { it.background },
+            items = list.sortedWith(compareBy<DownloadItem>({ it.season ?: 0 }, { it.episode ?: 0 }, { it.createdAt })),
+        )
+    }.sortedWith(compareByDescending<DownloadGroup> { it.active.isNotEmpty() }.thenByDescending { it.latest })

@@ -27,7 +27,9 @@ android {
         val firebase = Properties().apply {
             rootProject.file("firebase.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
         }
-        fun firebaseValue(key: String) = "\"" + (firebase.getProperty(key) ?: "").trim() + "\""
+        // -PnoAccounts builds without sign-in, for the screenshot run in CI.
+        val noAccounts = project.hasProperty("noAccounts")
+        fun firebaseValue(key: String) = "\"" + (if (noAccounts) "" else (firebase.getProperty(key) ?: "").trim()) + "\""
         buildConfigField("String", "FIREBASE_API_KEY", firebaseValue("apiKey"))
         buildConfigField("String", "FIREBASE_APP_ID", firebaseValue("appId"))
         buildConfigField("String", "FIREBASE_PROJECT_ID", firebaseValue("projectId"))
@@ -104,6 +106,8 @@ dependencies {
     implementation("org.libtorrent4j:libtorrent4j-android-arm64:$libtorrent")
     implementation("org.libtorrent4j:libtorrent4j-android-x86_64:$libtorrent")
 
+    // Picks a colour out of artwork for the ambient light behind each page.
+    implementation("androidx.palette:palette-ktx:1.0.0")
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

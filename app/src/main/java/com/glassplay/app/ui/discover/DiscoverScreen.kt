@@ -1,17 +1,19 @@
 package com.glassplay.app.ui.discover
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,8 +24,18 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,17 +64,19 @@ import com.glassplay.app.data.TYPE_MOVIE
 import com.glassplay.app.data.TYPE_SERIES
 import com.glassplay.app.ui.components.GlassButton
 import com.glassplay.app.ui.components.GlassChip
-import com.glassplay.app.ui.components.GlassSegmented
-import com.glassplay.app.ui.components.LargeTitle
+import com.glassplay.app.ui.components.PageHeader
+import com.glassplay.app.ui.components.Placeholder
 import com.glassplay.app.ui.components.PosterCard
-import com.glassplay.app.ui.components.Spinner
+import com.glassplay.app.ui.components.PosterShape
+import com.glassplay.app.ui.components.SweepLine
+import com.glassplay.app.ui.components.TabStrip
 import com.glassplay.app.ui.components.bounceClick
 import com.glassplay.app.ui.theme.GlassType
+import com.glassplay.app.ui.theme.Hairline
 import com.glassplay.app.ui.theme.Ink
-import com.glassplay.app.ui.theme.InkInverse
+import com.glassplay.app.ui.theme.SheetColor
 import com.glassplay.app.ui.theme.TextSecondary
 import com.glassplay.app.ui.theme.TextTertiary
-import com.glassplay.app.ui.theme.glass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -113,17 +127,17 @@ class DiscoverViewModel : ViewModel() {
     fun pager(key: String, create: () -> CatalogPager): CatalogPager = pagers.getOrPut(key, create)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverScreen(onOpen: (String, String) -> Unit, onOpenFranchise: (String) -> Unit) {
     val vm: DiscoverViewModel = viewModel()
     val addons by Graph.addons.installed.collectAsState()
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
+    var genrePicker by remember { mutableStateOf(false) }
 
     val showFranchises = vm.typeIndex == 2
     val type = if (vm.typeIndex == 0) TYPE_MOVIE else TYPE_SERIES
-    // Add-on catalogs first, then the built-in streaming services (which replace the
-    // Streaming Catalogs add-on's own entries if it's installed).
     val addonCatalogs = remember(addons, type) {
         addons.filter { it.manifest.id != StreamingServices.ADDON_ID }
             .flatMap { a -> a.manifest.catalogs.filter { it.type == type && it.isBrowsable }.map { a to it } }
@@ -158,89 +172,75 @@ fun DiscoverScreen(onOpen: (String, String) -> Unit, onOpenFranchise: (String) -
         }
     }
 
-    fun scrollTop() = scope.launch { gridState.scrollToItem(0) }
+    fun scrollTop() = scope.launch { gridState.animateScrollToItem(0) }
 
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(106.dp),
+        columns = GridCells.Adaptive(104.dp),
         state = gridState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
             Column {
-                LargeTitle("Discover", horizontalPadding = 4.dp)
-                GlassSegmented(
+                PageHeader("Browse", Modifier.padding(start = 0.dp))
+                TabStrip(
                     options = listOf("Movies", "TV Shows", "Franchises"),
                     selected = vm.typeIndex,
                     onSelect = { vm.typeIndex = it; scrollTop() },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 )
-                if (!showFranchises && addonCatalogs.isNotEmpty()) {
-                    Spacer(Modifier.height(14.dp))
+                if (!showFranchises && catalogs.isNotEmpty()) {
+                    Spacer(Modifier.height(16.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
-                        itemsIndexed(addonCatalogs, key = { i, it -> "$i-${it.first.transportUrl}-${it.second.id}" }) { i, (a, c) ->
+                        itemsIndexed(catalogs, key = { i, it -> "$i-${it.first.transportUrl}-${it.second.id}" }) { i, (a, c) ->
+                            val service = if (i >= addonCatalogs.size) services.getOrNull(i - addonCatalogs.size)?.first else null
                             GlassChip(
-                                text = if (multipleAddons) "${c.name} · ${a.manifest.name}" else c.name,
+                                text = when {
+                                    service != null -> service.name
+                                    multipleAddons -> "${c.name} (${a.manifest.name})"
+                                    else -> c.name
+                                },
                                 selected = i == catIdx,
                                 onClick = {
                                     vm.catalogIndex[vm.typeIndex] = i
                                     scrollTop()
                                 },
+                                leading = if (service != null) {
+                                    { Box(Modifier.size(9.dp).clip(CircleShape).background(Color(service.color))) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
                 }
-                if (!showFranchises && services.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "STREAMING SERVICES",
-                        style = GlassType.caption,
-                        color = TextTertiary,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 6.dp),
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
-                        itemsIndexed(services, key = { _, it -> "svc-${it.first.id}" }) { j, (service, _) ->
-                            val index = addonCatalogs.size + j
-                            ServiceChip(
-                                name = service.name,
-                                color = Color(service.color),
-                                selected = index == catIdx,
-                                onClick = {
-                                    vm.catalogIndex[vm.typeIndex] = index
-                                    scrollTop()
-                                },
-                            )
-                        }
+                if (!showFranchises && genres.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier
+                            .padding(horizontal = 4.dp)
+                            .bounceClick(0.95f) { genrePicker = true }
+                            .clip(CircleShape)
+                            .background(Ink.copy(alpha = 0.07f))
+                            .padding(start = 15.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(genre ?: "All genres", style = GlassType.footnote, color = Ink)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Rounded.KeyboardArrowDown, "Choose genre", tint = TextSecondary, modifier = Modifier.size(18.dp))
                     }
                 }
                 if (showFranchises) {
-                    Spacer(Modifier.height(14.dp))
                     Text(
-                        "Every movie of the biggest franchises, in release order.",
+                        "The big film series, every entry in release order.",
                         style = GlassType.subhead,
                         color = TextSecondary,
-                        modifier = Modifier.padding(horizontal = 4.dp),
+                        modifier = Modifier.padding(start = 4.dp, top = 14.dp),
                     )
                 }
-                if (genres.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    val options: List<String?> = (if (genreRequired) emptyList() else listOf(null)) + genres
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 4.dp)) {
-                        itemsIndexed(options, key = { i, g -> "$i-${g ?: "all"}" }) { _, g ->
-                            GlassChip(
-                                text = g ?: "All genres",
-                                selected = g == genre,
-                                onClick = {
-                                    if (catKey != null) vm.genreSel[catKey] = g
-                                    scrollTop()
-                                },
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
             }
         }
 
@@ -250,29 +250,30 @@ fun DiscoverScreen(onOpen: (String, String) -> Unit, onOpenFranchise: (String) -
             }
         } else if (current == null) {
             item(key = "none", span = { GridItemSpan(maxLineSpan) }) {
-                Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Nothing to browse", style = GlassType.title3, color = Ink)
+                Column(Modifier.fillMaxWidth().padding(vertical = 40.dp, horizontal = 4.dp)) {
+                    Text("Nothing to browse here", style = GlassType.title1, color = Ink)
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        "None of your add-ons offer a catalog for this category.",
-                        style = GlassType.subhead,
-                        color = TextSecondary,
-                    )
+                    Text("None of your add-ons have a catalog for this. Add one from Settings.", style = GlassType.subhead, color = TextSecondary)
                 }
             }
         } else if (pager != null) {
-            items(pager.items, key = { it.type + ":" + it.id }) { item ->
-                PosterCard(item, onClick = { onOpen(item.type, item.id) }, modifier = Modifier.fillMaxWidth())
+            if (pager.items.isEmpty() && pager.loading) {
+                items(12, key = { "ph-$it" }) {
+                    Placeholder(Modifier.fillMaxWidth().aspectRatio(2f / 3f), PosterShape)
+                }
             }
-            if (pager.loading) {
+            items(pager.items, key = { it.type + ":" + it.id }) { item ->
+                PosterCard(item, onClick = { onOpen(item.type, item.id) }, modifier = Modifier.fillMaxWidth().animateItem())
+            }
+            if (pager.loading && pager.items.isNotEmpty()) {
                 item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Spinner() }
+                    SweepLine(Modifier.fillMaxWidth().padding(horizontal = 60.dp, vertical = 20.dp))
                 }
             }
             pager.error?.let { msg ->
                 item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
                     Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Couldn't load: $msg", style = GlassType.footnote, color = TextTertiary)
+                        Text("This catalog didn't load: $msg", style = GlassType.footnote, color = TextTertiary)
                         Spacer(Modifier.height(10.dp))
                         GlassButton("Try again", onClick = { scope.launch { pager.loadMore() } })
                     }
@@ -280,33 +281,50 @@ fun DiscoverScreen(onOpen: (String, String) -> Unit, onOpenFranchise: (String) -
             }
             if (!pager.loading && pager.error == null && pager.items.isEmpty() && pager.endReached) {
                 item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        "No titles here.",
-                        style = GlassType.subhead,
-                        color = TextSecondary,
-                        modifier = Modifier.padding(24.dp),
-                    )
+                    Text("No titles here.", style = GlassType.subhead, color = TextSecondary, modifier = Modifier.padding(24.dp))
                 }
+            }
+        }
+    }
+
+    if (genrePicker && catKey != null) {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { genrePicker = false },
+            sheetState = sheet,
+            containerColor = SheetColor,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle(color = Hairline) },
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
+            ) {
+                Text("Genre", style = GlassType.title1, color = Ink)
+                Spacer(Modifier.height(14.dp))
+                GenreGrid(
+                    options = (if (genreRequired) emptyList() else listOf<String?>(null)) + genres,
+                    selected = genre,
+                    onPick = {
+                        vm.genreSel[catKey] = it
+                        genrePicker = false
+                        scrollTop()
+                    },
+                )
             }
         }
     }
 }
 
-/** A catalog chip for a streaming service, with a dot in the service's colour. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ServiceChip(name: String, color: Color, selected: Boolean, onClick: () -> Unit) {
-    val bgAlpha by animateFloatAsState(if (selected) 1f else 0f, tween(220), label = "svc")
-    Row(
-        Modifier
-            .bounceClick(0.92f, onClick = onClick)
-            .height(36.dp)
-            .glass(CircleShape, strength = 0.9f)
-            .background(Ink.copy(alpha = 0.92f * bgAlpha), CircleShape)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-        Spacer(Modifier.width(8.dp))
-        Text(name, style = GlassType.footnote, color = if (selected) InkInverse else Ink, maxLines = 1)
+private fun GenreGrid(options: List<String?>, selected: String?, onPick: (String?) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { g ->
+            GlassChip(g ?: "All genres", selected = g == selected, onClick = { onPick(g) })
+        }
     }
 }

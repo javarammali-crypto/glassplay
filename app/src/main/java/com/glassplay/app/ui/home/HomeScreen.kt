@@ -1,37 +1,49 @@
 package com.glassplay.app.ui.home
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -43,7 +55,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
@@ -53,153 +66,133 @@ import com.glassplay.app.data.CatalogDef
 import com.glassplay.app.data.InstalledAddon
 import com.glassplay.app.data.MAIN_TYPES
 import com.glassplay.app.data.MetaPreview
-import com.glassplay.app.data.WatchEntry
+import com.glassplay.app.data.TYPE_MOVIE
 import com.glassplay.app.data.typeLabel
-import com.glassplay.app.player.resumeEntry
-import com.glassplay.app.ui.account.Avatar
-import com.glassplay.app.ui.components.ContinueCard
+import com.glassplay.app.ui.components.Artwork
 import com.glassplay.app.ui.components.GlassButton
-import com.glassplay.app.ui.components.GlassDialog
-import com.glassplay.app.ui.components.LargeTitle
+import com.glassplay.app.ui.components.GlassIconButton
 import com.glassplay.app.ui.components.Loadable
+import com.glassplay.app.ui.components.MediaRow
+import com.glassplay.app.ui.components.MediaRowPlaceholder
 import com.glassplay.app.ui.components.Placeholder
-import com.glassplay.app.ui.components.PosterRow
-import com.glassplay.app.ui.components.PosterRowPlaceholder
-import com.glassplay.app.ui.components.RatingBadge
+import com.glassplay.app.ui.components.RowStyle
 import com.glassplay.app.ui.components.SectionHeader
 import com.glassplay.app.ui.components.Spinner
-import com.glassplay.app.ui.components.bounceClick
-import com.glassplay.app.ui.theme.Danger
+import com.glassplay.app.ui.components.noRippleClick
+import com.glassplay.app.ui.theme.Background
 import com.glassplay.app.ui.theme.GlassType
 import com.glassplay.app.ui.theme.Ink
+import com.glassplay.app.ui.theme.LocalAmbient
+import com.glassplay.app.ui.theme.LocalPalette
+import com.glassplay.app.ui.theme.Marquee
+import com.glassplay.app.ui.theme.MarqueeFamily
+import com.glassplay.app.ui.theme.StarYellow
 import com.glassplay.app.ui.theme.TextSecondary
 import com.glassplay.app.ui.theme.TextTertiary
-import com.glassplay.app.ui.theme.glass
+import com.glassplay.app.ui.theme.ambientColorOf
 import kotlinx.coroutines.CancellationException
-import java.util.Calendar
-import kotlin.math.absoluteValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Colours already worked out from hero artwork, so returning to Home doesn't redo them. */
+private val heroColors = mutableStateMapOf<String, Color>()
 
 @Composable
 fun HomeScreen(
     onOpen: (String, String) -> Unit,
+    onPlay: (String, String) -> Unit,
     onGoAddons: () -> Unit,
-    onOpenProfile: () -> Unit,
-    onOpenSearch: () -> Unit,
+    onSearch: () -> Unit,
 ) {
-    val context = LocalContext.current
     val addons by Graph.addons.installed.collectAsState()
     val ready by Graph.addons.ready.collectAsState()
-    val entries by Graph.history.entries.collectAsState()
+    val list = rememberLazyListState()
 
-    val continueList = remember(entries) { entries.filter { !(it.completed && it.type == "movie") }.take(20) }
     val rows = remember(addons) {
-        addons.flatMap { a ->
-            a.manifest.catalogs.filter { it.isHomeRow }.map { a to it }
-        }.sortedBy { (_, cat) -> if (cat.type in MAIN_TYPES) 0 else 1 }
+        addons.flatMap { a -> a.manifest.catalogs.filter { it.isHomeRow }.map { a to it } }
+            .sortedBy { (_, cat) -> if (cat.type in MAIN_TYPES) 0 else 1 }
     }
-    var menuFor by remember { mutableStateOf<WatchEntry?>(null) }
+    val multipleSources = remember(rows) { rows.map { it.first.transportUrl }.distinct().size > 1 }
 
-    val greeting = remember {
-        when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
-            in 5..11 -> "Good morning"
-            in 12..16 -> "Good afternoon"
-            else -> "Good evening"
+    // How far the hero has scrolled away, 0 at rest to 1 once it's gone.
+    val density = LocalDensity.current
+    val heroHeightPx = with(density) { 520.dp.toPx() }
+    val scrolled by remember {
+        derivedStateOf {
+            if (list.firstVisibleItemIndex > 0) 1f else (list.firstVisibleItemScrollOffset / heroHeightPx).coerceIn(0f, 1f)
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 130.dp)) {
-        item(key = "title") {
-            Box {
-                LargeTitle("Watch Now", caption = greeting)
-                if (Graph.accounts.enabled) {
-                    val profile by Graph.accounts.profile.collectAsState()
-                    Avatar(
-                        profile,
-                        40,
-                        Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 20.dp, bottom = 14.dp)
-                            .bounceClick(0.9f, onClick = onOpenProfile),
-                    )
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 130.dp)) {
+            if (rows.isNotEmpty()) {
+                item(key = "hero") {
+                    val (addon, cat) = rows.first()
+                    Hero(addon, cat, scrolledPx = { if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset else 0 }, onOpen, onPlay)
                 }
-            }
-        }
-
-        item(key = "search") {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 16.dp)
-                    .bounceClick(0.97f, onClick = onOpenSearch)
-                    .height(50.dp)
-                    .glass(RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Search, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text("Search movies, shows and more", style = GlassType.body, color = TextTertiary)
-            }
-        }
-
-        if (rows.isNotEmpty()) {
-            item(key = "hero") { HeroSection(rows.first().first, rows.first().second, onOpen) }
-        }
-
-        if (continueList.isNotEmpty()) {
-            item(key = "cw-title") { SectionHeader("Continue Watching") }
-            item(key = "cw-row") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    items(continueList, key = { it.metaId }) { e ->
-                        ContinueCard(
-                            entry = e,
-                            onClick = { if (!resumeEntry(context, e)) onOpen(e.type, e.metaId) },
-                            onLongClick = { menuFor = e },
-                        )
+                // The first catalog again as a ranked list, when it's a popularity list.
+                val (firstAddon, firstCat) = rows.first()
+                if (firstCat.id == "top") {
+                    item(key = "ranked") {
+                        CatalogRow(firstAddon, firstCat, "Top 10 ${typeLabel(firstCat.type).lowercase()} right now", RowStyle.RANKED, onOpen, limit = 10)
+                    }
+                }
+                rows.drop(if (firstCat.id == "top") 1 else 0).forEachIndexed { index, (addon, cat) ->
+                    item(key = "row-$index-${addon.manifest.id}-${cat.type}-${cat.id}") {
+                        val title = buildString {
+                            append(cat.name)
+                            if (!cat.name.contains(typeLabel(cat.type), ignoreCase = true)) append(" ${typeLabel(cat.type).lowercase()}")
+                            if (multipleSources) append(" from ${addon.manifest.name}")
+                        }
+                        CatalogRow(addon, cat, title, if (index % 3 == 1) RowStyle.LANDSCAPE else RowStyle.POSTER, onOpen)
+                    }
+                }
+            } else {
+                item(key = "empty") {
+                    if (!ready) {
+                        Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 200.dp), contentAlignment = Alignment.Center) { Spinner() }
+                    } else {
+                        EmptyHome(onGoAddons)
                     }
                 }
             }
         }
 
-        rows.forEachIndexed { index, (addon, cat) ->
-            item(key = "row-$index-${addon.manifest.id}-${cat.type}-${cat.id}") {
-                CatalogRow(addon, cat, onOpen)
-            }
-        }
-
-        if (rows.isEmpty()) {
-            item(key = "empty") {
-                if (!ready) {
-                    Box(Modifier.fillMaxWidth().padding(60.dp), contentAlignment = Alignment.Center) { Spinner() }
-                } else {
-                    EmptyHome(onGoAddons)
-                }
-            }
-        }
+        TopBar(scrolled, onSearch)
     }
+}
 
-    menuFor?.let { e ->
-        GlassDialog(onDismiss = { menuFor = null }) {
-            Text(e.name, style = GlassType.title3, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            e.episodeLabel?.let { Text(it, style = GlassType.subhead, color = TextSecondary) }
-            Spacer(Modifier.height(18.dp))
-            if (!e.completed && e.streamUrl != null) {
-                GlassButton("Resume", onClick = { menuFor = null; resumeEntry(context, e) }, primary = true, modifier = Modifier.fillMaxWidth(), icon = Icons.AutoMirrored.Rounded.OpenInNew)
-                Spacer(Modifier.height(10.dp))
-            }
-            GlassButton("View details", onClick = { menuFor = null; onOpen(e.type, e.metaId) }, modifier = Modifier.fillMaxWidth(), icon = Icons.Rounded.Info)
-            Spacer(Modifier.height(10.dp))
-            GlassButton(
-                "Remove from Continue Watching",
-                onClick = { menuFor = null; Graph.history.remove(e.metaId) },
-                modifier = Modifier.fillMaxWidth(),
-                icon = Icons.Rounded.Delete,
-                contentColor = Danger,
+/** Wordmark and search over the hero; it gains a backdrop once the hero scrolls away. */
+@Composable
+private fun TopBar(scrolled: Float, onSearch: () -> Unit) {
+    val p = LocalPalette.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0f to p.background.copy(alpha = 0.55f + 0.4f * scrolled),
+                    1f to p.background.copy(alpha = 0.9f * scrolled),
+                )
             )
-        }
+            .statusBarsPadding()
+            .padding(start = 20.dp, end = 14.dp, top = 6.dp, bottom = 8.dp)
+    ) {
+        Text(
+            "GlassPlay",
+            style = GlassType.title1.copy(fontFamily = MarqueeFamily),
+            color = if (scrolled > 0.5f) Ink else Color.White,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+        GlassIconButton(
+            Icons.Rounded.Search,
+            "Search",
+            onSearch,
+            size = 42,
+            overArt = scrolled < 0.5f,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
     }
 }
 
@@ -218,14 +211,21 @@ private fun rememberCatalog(addon: InstalledAddon, cat: CatalogDef): Loadable<Li
 }
 
 @Composable
-private fun CatalogRow(addon: InstalledAddon, cat: CatalogDef, onOpen: (String, String) -> Unit) {
+private fun CatalogRow(
+    addon: InstalledAddon,
+    cat: CatalogDef,
+    title: String,
+    style: RowStyle,
+    onOpen: (String, String) -> Unit,
+    limit: Int = 30,
+) {
     val state = rememberCatalog(addon, cat)
     Column {
-        SectionHeader("${cat.name} ${typeLabel(cat.type)}", subtitle = addon.manifest.name)
+        SectionHeader(title)
         when (state) {
-            is Loadable.Loading -> PosterRowPlaceholder()
+            is Loadable.Loading -> MediaRowPlaceholder(style)
             is Loadable.Error -> Text(
-                "Couldn't load this row. ${state.message}",
+                "This row didn't load. ${state.message}",
                 style = GlassType.footnote,
                 color = TextTertiary,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -233,96 +233,188 @@ private fun CatalogRow(addon: InstalledAddon, cat: CatalogDef, onOpen: (String, 
             is Loadable.Ready -> if (state.data.isEmpty()) {
                 Text("Nothing here yet.", style = GlassType.footnote, color = TextTertiary, modifier = Modifier.padding(horizontal = 20.dp))
             } else {
-                PosterRow(state.data) { onOpen(it.type, it.id) }
+                MediaRow(state.data.take(limit), style) { onOpen(it.type, it.id) }
+            }
+        }
+    }
+}
+
+/**
+ * Full-bleed featured titles. The artwork runs under the status bar, the page's light takes
+ * its colour, and thin bars at the bottom fill as each title waits its turn.
+ */
+@Composable
+private fun Hero(
+    addon: InstalledAddon,
+    cat: CatalogDef,
+    scrolledPx: () -> Int,
+    onOpen: (String, String) -> Unit,
+    onPlay: (String, String) -> Unit,
+) {
+    val state = rememberCatalog(addon, cat)
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val heroHeight = (screenHeight * 0.72f).coerceIn(480.dp, 640.dp)
+    when (state) {
+        is Loadable.Loading -> Placeholder(Modifier.fillMaxWidth().height(heroHeight), RoundedCornerShape(0.dp))
+        is Loadable.Error -> Spacer(Modifier.statusBarsPadding().height(64.dp))
+        is Loadable.Ready -> {
+            val items = remember(state.data) { state.data.filter { it.poster != null || it.background != null }.take(6) }
+            if (items.isEmpty()) {
+                Spacer(Modifier.statusBarsPadding().height(64.dp))
+                return
+            }
+            val pager = rememberPagerState { items.size }
+            val ambient = LocalAmbient.current
+            val current = items[pager.currentPage.coerceIn(0, items.lastIndex)]
+            LaunchedEffect(current.id, heroColors[current.id]) {
+                heroColors[current.id]?.let { ambient.set(it) }
+            }
+
+            // Each title stays for a few seconds; dragging restarts the clock.
+            val timer = remember { Animatable(0f) }
+            val dragging by pager.interactionSource.collectIsDraggedAsState()
+            LaunchedEffect(pager.currentPage, dragging) {
+                timer.snapTo(0f)
+                if (dragging) return@LaunchedEffect
+                timer.animateTo(1f, tween(7_000, easing = LinearEasing))
+                pager.animateScrollToPage((pager.currentPage + 1) % items.size, animationSpec = tween(700))
+            }
+
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(heroHeight)
+                    .graphicsLayer { translationY = scrolledPx() * 0.45f }
+            ) {
+                HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
+                    val item = items[page]
+                    val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
+                    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(0.dp))) {
+                        Artwork(
+                            item.background ?: item.poster,
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    // The picture moves slower than the page, for depth.
+                                    translationX = offset * size.width * 0.35f
+                                },
+                            contentDescription = item.name,
+                            onLoaded = { bitmap ->
+                                if (bitmap != null && heroColors[item.id] == null) {
+                                    Graph.appScope.launch(Dispatchers.Default) {
+                                        val c = ambientColorOf(bitmap) ?: return@launch
+                                        withContext(Dispatchers.Main) { heroColors[item.id] = c }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+                val bg = Background
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.45f),
+                            0.22f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            0.82f to bg.copy(alpha = 0.75f),
+                            1f to bg,
+                        )
+                    )
+                )
+
+                Column(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 18.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = current,
+                        transitionSpec = {
+                            (fadeIn(tween(420, delayMillis = 120)) + slideInVertically(tween(520)) { it / 6 }) togetherWith fadeOut(tween(160))
+                        },
+                        contentKey = { it.id },
+                        label = "heroText",
+                    ) { item ->
+                        HeroText(item)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GlassButton(
+                            "Play",
+                            icon = Icons.Rounded.PlayArrow,
+                            primary = true,
+                            onClick = { onPlay(current.type, current.id) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        GlassButton(
+                            "Details",
+                            icon = Icons.Rounded.Info,
+                            onClick = { onOpen(current.type, current.id) },
+                            contentColor = Color.White,
+                            fill = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    // One bar per title; the current one fills while it's on screen.
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                        items.indices.forEach { i ->
+                            val fill = when {
+                                i < pager.currentPage -> 1f
+                                i == pager.currentPage -> timer.value
+                                else -> 0f
+                            }
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.22f))
+                            ) {
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(fill).background(Color.White.copy(alpha = 0.9f)))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HeroSection(addon: InstalledAddon, cat: CatalogDef, onOpen: (String, String) -> Unit) {
-    val state = rememberCatalog(addon, cat)
-    val heroShape = RoundedCornerShape(30.dp)
-    when (state) {
-        is Loadable.Loading -> Placeholder(
-            Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 8.dp).height(440.dp),
-            heroShape,
-        )
-        is Loadable.Error -> Unit
-        is Loadable.Ready -> {
-            val items = remember(state.data) { state.data.filter { it.poster != null }.take(8) }
-            if (items.isEmpty()) return
-            val pager = rememberPagerState { items.size }
-            Column {
-                HorizontalPager(
-                    state = pager,
-                    contentPadding = PaddingValues(horizontal = 28.dp),
-                    pageSpacing = 14.dp,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(450.dp),
-                ) { page ->
-                    val item = items[page]
-                    val offset = ((pager.currentPage - page) + pager.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val s = lerp(0.9f, 1f, 1f - offset)
-                                scaleX = s
-                                scaleY = s
-                                alpha = lerp(0.55f, 1f, 1f - offset)
-                            }
-                            .bounceClick(0.97f) { onOpen(item.type, item.id) }
-                            .clip(heroShape)
-                            .border(1.dp, Color.White.copy(alpha = 0.22f), heroShape)
-                    ) {
-                        AsyncImage(
-                            model = item.poster,
-                            contentDescription = item.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Box(
-                            Modifier.fillMaxSize().background(
-                                Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))
-                            )
-                        )
-                        item.rating?.let { RatingBadge(it, Modifier.align(Alignment.TopEnd).padding(14.dp)) }
-                        Column(
-                            Modifier
-                                .align(Alignment.BottomStart)
-                                .fillMaxWidth()
-                                .padding(18.dp)
-                        ) {
-                            Text(
-                                "FEATURED · ${typeLabel(item.type).uppercase()}",
-                                style = GlassType.caption,
-                                color = TextSecondary,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(item.name, style = GlassType.title1, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            item.description?.let {
-                                Spacer(Modifier.height(6.dp))
-                                Text(it, style = GlassType.subhead, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    repeat(items.size) { i ->
-                        val selected = pager.currentPage == i
-                        Box(
-                            Modifier
-                                .padding(horizontal = 3.dp)
-                                .size(width = if (selected) 18.dp else 6.dp, height = 6.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = if (selected) 0.9f else 0.3f))
-                        )
-                    }
-                }
+private fun HeroText(item: MetaPreview) {
+    var logoFailed by remember(item.logo) { mutableStateOf(false) }
+    Column {
+        if (item.logo != null && !logoFailed) {
+            AsyncImage(
+                model = item.logo,
+                contentDescription = item.name,
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomStart,
+                onError = { logoFailed = true },
+                modifier = Modifier.fillMaxWidth(0.78f).heightIn(max = 110.dp).height(110.dp),
+            )
+        } else {
+            Text(item.name, style = GlassType.hero, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(typeLabel(item.type).removeSuffix("s").let { if (item.type == TYPE_MOVIE) "Film" else it }, style = GlassType.footnote, color = Marquee)
+            item.releaseInfo?.let {
+                Spacer(Modifier.width(12.dp))
+                Text(it, style = GlassType.footnote, color = Color.White.copy(alpha = 0.8f))
             }
+            item.rating?.let {
+                Spacer(Modifier.width(12.dp))
+                Text("★ $it", style = GlassType.footnote, color = StarYellow)
+            }
+        }
+        item.description?.let {
+            Spacer(Modifier.height(8.dp))
+            Text(it, style = GlassType.subhead, color = Color.White.copy(alpha = 0.72f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -332,21 +424,19 @@ private fun EmptyHome(onGoAddons: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(20.dp)
-            .glass(RoundedCornerShape(26.dp))
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .statusBarsPadding()
+            .padding(start = 24.dp, end = 24.dp, top = 120.dp),
     ) {
-        Icon(Icons.Rounded.Extension, null, tint = Ink, modifier = Modifier.size(40.dp))
-        Spacer(Modifier.height(12.dp))
-        Text("No catalogs yet", style = GlassType.title3, color = Ink)
-        Spacer(Modifier.height(6.dp))
+        Icon(Icons.Rounded.Extension, null, tint = Marquee, modifier = Modifier.size(36.dp))
+        Spacer(Modifier.height(16.dp))
+        Text("Add a catalog to get started", style = GlassType.title1, color = Ink)
+        Spacer(Modifier.height(8.dp))
         Text(
-            "Install an add-on with catalogs to fill your home screen.",
-            style = GlassType.subhead,
+            "Home fills with rows from your add-ons. Install one that has catalogs, such as Cinemeta.",
+            style = GlassType.body,
             color = TextSecondary,
         )
-        Spacer(Modifier.height(16.dp))
-        GlassButton("Go to Add-ons", onClick = onGoAddons, primary = true, modifier = Modifier.width(200.dp))
+        Spacer(Modifier.height(20.dp))
+        GlassButton("Open add-ons", onClick = onGoAddons, primary = true)
     }
 }

@@ -1,28 +1,24 @@
 package com.glassplay.app.ui.search
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -39,67 +35,57 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.glassplay.app.Graph
-import com.glassplay.app.data.CatalogDef
-import com.glassplay.app.data.InstalledAddon
-import com.glassplay.app.data.MAIN_TYPES
 import com.glassplay.app.data.MetaPreview
 import com.glassplay.app.data.TYPE_MOVIE
-import com.glassplay.app.data.typeLabel
+import com.glassplay.app.data.TYPE_SERIES
+import com.glassplay.app.ui.components.GlassChip
 import com.glassplay.app.ui.components.GlassTextField
-import com.glassplay.app.ui.components.PosterRow
-import com.glassplay.app.ui.components.SectionHeader
-import com.glassplay.app.ui.components.Spinner
+import com.glassplay.app.ui.components.PageHeader
+import com.glassplay.app.ui.components.Placeholder
+import com.glassplay.app.ui.components.PosterCard
+import com.glassplay.app.ui.components.PosterShape
 import com.glassplay.app.ui.components.bounceClick
 import com.glassplay.app.ui.components.noRippleClick
-import com.glassplay.app.ui.theme.Accent
+import com.glassplay.app.ui.theme.AccentInk
 import com.glassplay.app.ui.theme.GlassType
 import com.glassplay.app.ui.theme.Ink
 import com.glassplay.app.ui.theme.TextSecondary
 import com.glassplay.app.ui.theme.TextTertiary
-import com.glassplay.app.ui.theme.glass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
-private data class SearchSection(val addon: InstalledAddon, val cat: CatalogDef, val items: List<MetaPreview>)
-
 private sealed interface SearchState {
     data object Idle : SearchState
     data object Searching : SearchState
-    data class Done(val query: String, val sections: List<SearchSection>) : SearchState
+    data class Done(val query: String, val results: List<MetaPreview>) : SearchState
 }
 
-/**
- * Search, opened from the bar on Home: it covers the blurred Home page and shows recent
- * searches until something is typed.
- */
+private enum class Kind(val label: String) { ALL("All"), MOVIES("Movies"), SHOWS("TV Shows"), OTHER("Other") }
+
+/** Search every add-on at once; results come back as one grid, best matches first. */
 @Composable
-fun SearchOverlay(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onOpen: (String, String) -> Unit,
-    onClose: () -> Unit,
-) {
+fun SearchScreen(onOpen: (String, String) -> Unit) {
     val addons by Graph.addons.installed.collectAsState()
     val recents by Graph.recents.items.collectAsState()
     val focus = LocalFocusManager.current
-
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
-    BackHandler(onBack = onClose)
+
+    var query by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf(Kind.ALL) }
     var state by remember { mutableStateOf<SearchState>(SearchState.Idle) }
 
     val searchCatalogs = remember(addons) {
         addons.flatMap { a -> a.manifest.catalogs.filter { it.supportsSearch }.map { a to it } }
-            .sortedBy { (_, cat) -> if (cat.type == TYPE_MOVIE) 0 else if (cat.type in MAIN_TYPES) 1 else 2 }
     }
+
+    LaunchedEffect(Unit) { if (query.isEmpty()) focusRequester.requestFocus() }
 
     LaunchedEffect(query, searchCatalogs) {
         val q = query.trim()
@@ -107,145 +93,150 @@ fun SearchOverlay(
             state = SearchState.Idle
             return@LaunchedEffect
         }
+        delay(350)
         state = SearchState.Searching
-        delay(380)
-        val sections = coroutineScope {
+        val lists = coroutineScope {
             searchCatalogs.map { (a, c) ->
                 async {
                     try {
-                        SearchSection(a, c, Graph.client.catalog(a, c, mapOf("search" to q)))
+                        Graph.client.catalog(a, c, mapOf("search" to q))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        SearchSection(a, c, emptyList())
+                        emptyList()
                     }
                 }
             }.awaitAll()
-        }.filter { it.items.isNotEmpty() }
-        state = SearchState.Done(q, sections)
+        }
+        // Interleave the add-ons' lists so each one's best match comes near the top.
+        val merged = LinkedHashMap<String, MetaPreview>()
+        val longest = lists.maxOfOrNull { it.size } ?: 0
+        for (i in 0 until longest) lists.forEach { l -> l.getOrNull(i)?.let { merged.putIfAbsent(it.type + ":" + it.id, it) } }
+        state = SearchState.Done(q, merged.values.toList())
     }
 
-    val openAndRemember: (MetaPreview) -> Unit = { item ->
+    val open: (MetaPreview) -> Unit = { item ->
         Graph.recents.add(query)
         focus.clearFocus()
         onOpen(item.type, item.id)
     }
 
-    LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(bottom = 40.dp)) {
-        item(key = "field") {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(104.dp),
+        modifier = Modifier.fillMaxSize().imePadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 130.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+            Column {
+                PageHeader("Search")
                 GlassTextField(
                     value = query,
-                    onValueChange = onQueryChange,
-                    placeholder = "Movies, shows and more",
+                    onValueChange = { query = it },
+                    placeholder = "Films, shows, people",
                     leading = Icons.Rounded.Search,
                     imeAction = ImeAction.Search,
                     onSubmit = {
                         Graph.recents.add(query)
                         focus.clearFocus()
                     },
-                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    height = 54.dp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp).focusRequester(focusRequester),
                 )
-                Text(
-                    "Cancel",
-                    style = GlassType.callout,
-                    color = Accent,
-                    modifier = Modifier
-                        .padding(start = 4.dp)
-                        .noRippleClick {
-                            focus.clearFocus()
-                            onClose()
+                val s = state
+                if (s is SearchState.Done && s.results.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Kind.entries.filter { k -> k == Kind.ALL || s.results.any { matches(k, it) } }.forEach { k ->
+                            GlassChip(k.label, selected = k == kind, onClick = { kind = k })
                         }
-                        .padding(horizontal = 8.dp, vertical = 12.dp),
-                )
+                    }
+                }
             }
         }
 
-        item(key = "body") {
-            AnimatedContent(
-                targetState = state,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                contentKey = { it::class },
-                label = "search",
-            ) { s ->
-                when (s) {
-                    SearchState.Idle -> IdleContent(
-                        hasSearchAddons = searchCatalogs.isNotEmpty(),
+        when (val s = state) {
+            SearchState.Idle -> {
+                item(key = "idle", span = { GridItemSpan(maxLineSpan) }) {
+                    Idle(
+                        hasSearch = searchCatalogs.isNotEmpty(),
                         recents = recents,
-                        onPick = onQueryChange,
+                        onPick = { query = it },
+                        onRemove = { Graph.recents.remove(it) },
                         onClear = { Graph.recents.clear() },
                     )
-                    SearchState.Searching -> Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { Spinner() }
-                    is SearchState.Done -> if (s.sections.isEmpty()) {
-                        Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("No results", style = GlassType.title3, color = Ink)
-                            Spacer(Modifier.height(6.dp))
-                            Text("Nothing matched \"${s.query}\".", style = GlassType.subhead, color = TextSecondary)
-                        }
-                    } else {
-                        Column {
-                            s.sections.forEach { sec ->
-                                SectionHeader(typeLabel(sec.cat.type), subtitle = "${sec.cat.name} · ${sec.addon.manifest.name}")
-                                PosterRow(sec.items, openAndRemember)
-                            }
+                }
+            }
+            SearchState.Searching -> items(9, key = { "ph-$it" }) {
+                Placeholder(Modifier.fillMaxWidth().aspectRatio(2f / 3f), PosterShape)
+            }
+            is SearchState.Done -> {
+                val shown = s.results.filter { matches(kind, it) }
+                if (shown.isEmpty()) {
+                    item(key = "none", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(Modifier.padding(horizontal = 4.dp, vertical = 28.dp)) {
+                            Text("No matches for \"${s.query}\"", style = GlassType.title3, color = Ink)
+                            Spacer(Modifier.height(4.dp))
+                            Text("Check the spelling, or try the original title.", style = GlassType.subhead, color = TextSecondary)
                         }
                     }
+                }
+                items(shown, key = { it.type + ":" + it.id }) { item ->
+                    PosterCard(item, onClick = { open(item) }, modifier = Modifier.fillMaxWidth().animateItem())
                 }
             }
         }
     }
 }
 
+private fun matches(kind: Kind, item: MetaPreview): Boolean = when (kind) {
+    Kind.ALL -> true
+    Kind.MOVIES -> item.type == TYPE_MOVIE
+    Kind.SHOWS -> item.type == TYPE_SERIES
+    Kind.OTHER -> item.type != TYPE_MOVIE && item.type != TYPE_SERIES
+}
+
 @Composable
-private fun IdleContent(
-    hasSearchAddons: Boolean,
+private fun Idle(
+    hasSearch: Boolean,
     recents: List<String>,
     onPick: (String) -> Unit,
+    onRemove: (String) -> Unit,
     onClear: () -> Unit,
 ) {
-    if (!hasSearchAddons || recents.isEmpty()) {
-        Text(
-            if (!hasSearchAddons) "None of your add-ons support search. Install one from the Add-ons tab."
-            else "Search across every installed add-on.",
-            style = GlassType.subhead,
-            color = if (!hasSearchAddons) TextSecondary else TextTertiary,
-            modifier = Modifier.padding(20.dp),
-        )
-        return
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Recent", style = GlassType.title3, color = Ink, modifier = Modifier.weight(1f))
-            Text("Clear", style = GlassType.callout, color = Accent, modifier = Modifier.noRippleClick(onClear))
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp)) {
+        if (!hasSearch) {
+            Text(
+                "None of your add-ons can search. Install one that can from Settings.",
+                style = GlassType.subhead,
+                color = TextSecondary,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+            return@Column
         }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .glass(RoundedCornerShape(20.dp), strength = 0.8f),
-        ) {
-            recents.forEach { r ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .bounceClick(0.98f) { onPick(r) }
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Start,
-                ) {
-                    Icon(Icons.Rounded.History, null, tint = TextTertiary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text(r, style = GlassType.body, color = Ink)
-                }
+        if (recents.isEmpty()) return@Column
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Recent", style = GlassType.title3, color = Ink, modifier = Modifier.weight(1f))
+            Text("Clear", style = GlassType.callout, color = AccentInk, modifier = Modifier.noRippleClick(onClear).padding(8.dp))
+        }
+        recents.forEach { r ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .bounceClick(0.98f) { onPick(r) }
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.History, null, tint = TextTertiary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(14.dp))
+                Text(r, style = GlassType.body, color = Ink, modifier = Modifier.weight(1f))
+                Icon(
+                    Icons.Rounded.Close,
+                    "Remove",
+                    tint = TextTertiary,
+                    modifier = Modifier.size(18.dp).noRippleClick { onRemove(r) },
+                )
             }
         }
     }

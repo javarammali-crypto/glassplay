@@ -98,13 +98,10 @@ import com.glassplay.app.data.StreamChoices
 import com.glassplay.app.data.SubtitleBackground
 import com.glassplay.app.data.SubtitleItem
 import com.glassplay.app.data.SubtitleStyle
-import com.glassplay.app.data.WatchEntry
-import com.glassplay.app.data.WatchTracker
 import com.glassplay.app.torrent.TorrentStatus
 import com.glassplay.app.ui.components.GlassButton
 import com.glassplay.app.ui.components.GlassIconButton
 import com.glassplay.app.ui.components.Spinner
-import com.glassplay.app.ui.downloads.formatBytes
 import com.glassplay.app.ui.theme.GlassTheme
 import com.glassplay.app.ui.theme.GlassType
 import com.glassplay.app.ui.theme.TextSecondary
@@ -128,8 +125,6 @@ class PlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private lateinit var req: PlayRequest
     private var saveJob: Job? = null
-    /** Counts real watching time for the profile's history; null when signed out. */
-    private var tracking: WatchTracker.Session? = null
 
     /** Set while a torrent is open, so it can be stopped when the player closes. */
     private var torrentHash: String? = null
@@ -185,11 +180,8 @@ class PlayerActivity : ComponentActivity() {
         val exo = builder.build()
         player = exo
 
-        // Pick up where the viewer left off, unless it was finished.
-        val saved = Graph.history.progress(req.videoId)
-        val resumeAt = if (saved != null && !saved.completed && saved.positionMs > 5_000 &&
-            (saved.durationMs <= 0 || saved.positionMs < saved.durationMs * 0.95)
-        ) saved.positionMs else 0L
+        // Pick up where this video was stopped last time.
+        val resumeAt = Graph.resume.get(req.videoId)?.positionMs ?: 0L
 
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -205,15 +197,7 @@ class PlayerActivity : ComponentActivity() {
                         stalls.addLast(now)
                     }
                 }
-                if (playbackState == Player.STATE_ENDED) {
-                    save(ended = true)
-                    val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
-                    tracking?.played(0, duration, duration)
-                }
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) tracking?.flush()
+                if (playbackState == Player.STATE_ENDED) save(ended = true)
             }
 
             override fun onPlayerError(e: PlaybackException) {
@@ -313,22 +297,12 @@ class PlayerActivity : ComponentActivity() {
             fromAddons.cancel()
         }
 
-        tracking = Graph.tracker.session(req)
         saveJob = lifecycleScope.launch {
             var ticks = 0
-            var last = System.currentTimeMillis()
             while (isActive) {
                 delay(1_000)
-                val now = System.currentTimeMillis()
-                // Only time spent actually playing counts; seeking and pauses add nothing.
-                if (exo.isPlaying) {
-                    val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
-                    val elapsed = ((now - last).coerceIn(0, 5_000) * exo.playbackParameters.speed).toLong()
-                    tracking?.played(elapsed, exo.currentPosition, duration)
-                    if (++ticks % 5 == 0) save()
-                }
-                checkForStalls(now)
-                last = now
+                if (exo.isPlaying && ++ticks % 5 == 0) save()
+                checkForStalls(System.currentTimeMillis())
             }
         }
     }
@@ -399,37 +373,19 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    /** Remembers where playback is, so Play resumes from here next time. */
     private fun save(ended: Boolean = false) {
         val exo = player ?: return
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
-        val position = if (ended && duration > 0) duration else exo.currentPosition
-        if (position <= 0 && !ended) return
-        val completed = ended || (duration > 0 && position >= duration * 0.92)
-        Graph.history.record(
-            WatchEntry(
-                metaId = req.metaId,
-                type = req.type,
-                name = req.name,
-                poster = req.poster,
-                background = req.background,
-                videoId = req.videoId,
-                season = req.season,
-                episode = req.episode,
-                episodeTitle = req.episodeTitle,
-                positionMs = position,
-                durationMs = duration,
-                completed = completed,
-                updatedAt = System.currentTimeMillis(),
-                streamUrl = req.url,
-                streamHeaders = req.headers,
-                streamTitle = req.streamTitle,
-            )
-        )
+        if (ended) {
+            Graph.resume.clear(req.videoId)
+            return
+        }
+        Graph.resume.save(req.videoId, exo.currentPosition, duration)
     }
 
     override fun onStop() {
         super.onStop()
-        tracking?.flush()
         if (player != null) {
             save()
             player?.pause()
@@ -466,7 +422,7 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
         const val SUBTITLE_WAIT_MS = 8_000L
         const val STALL_WINDOW_MS = 3 * 60_000L
         const val STALLS_BEFORE_RESCUE = 3
@@ -553,404 +509,3 @@ class PlayerActivity : ComponentActivity() {
     }
 }
 
-/** How the video fills the screen; pinch or the button in the top bar switches between them. */
-private enum class VideoFit(val label: String, val mode: Int, val icon: ImageVector) {
-    FIT("Fit to screen", AspectRatioFrameLayout.RESIZE_MODE_FIT, Icons.Rounded.FitScreen),
-    ZOOM("Zoom to fill", AspectRatioFrameLayout.RESIZE_MODE_ZOOM, Icons.Rounded.ZoomOutMap),
-    STRETCH("Stretch", AspectRatioFrameLayout.RESIZE_MODE_FILL, Icons.Rounded.AspectRatio),
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun PlayerScreen(
-    player: ExoPlayer,
-    req: PlayRequest,
-    isTorrent: Boolean,
-    starting: Boolean,
-    error: String?,
-    rescue: RankedStream?,
-    onSwitchStream: (RankedStream) -> Unit,
-    onKeepStream: () -> Unit,
-    onBack: () -> Unit,
-) {
-    var controlsVisible by remember { mutableStateOf(true) }
-    var buffering by remember { mutableStateOf(true) }
-    var started by remember { mutableStateOf(false) }
-    var fit by remember { mutableStateOf(VideoFit.FIT) }
-    var fitHint by remember { mutableStateOf<String?>(null) }
-    val torrentStatus by Graph.torrents.status.collectAsState()
-    val status = req.torrent?.let { torrentStatus[it.infoHash] }
-    val subtitleStyle by Graph.settings.subtitles.collectAsState()
-
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                buffering = playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_IDLE
-                if (playbackState == Player.STATE_READY) started = true
-            }
-        }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener) }
-    }
-    LaunchedEffect(fitHint) {
-        if (fitHint != null) {
-            delay(1_200)
-            fitHint = null
-        }
-    }
-    val setFit: (VideoFit) -> Unit = {
-        fit = it
-        fitHint = it.label
-    }
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    this.player = player
-                    useController = true
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    setControllerShowTimeoutMs(3500)
-                    setShowNextButton(false)
-                    setShowPreviousButton(false)
-                    setShowSubtitleButton(true)
-                    setControllerVisibilityListener(object : PlayerView.ControllerVisibilityListener {
-                        override fun onVisibilityChanged(visibility: Int) {
-                            controlsVisible = visibility == View.VISIBLE
-                        }
-                    })
-                    // Pinch out to zoom the video to fill the screen, pinch in to fit it again.
-                    var pinched = false
-                    var scale = 1f
-                    val detector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                            pinched = true
-                            scale = 1f
-                            return true
-                        }
-
-                        override fun onScale(detector: ScaleGestureDetector): Boolean {
-                            scale *= detector.scaleFactor
-                            return true
-                        }
-
-                        override fun onScaleEnd(detector: ScaleGestureDetector) {
-                            if (scale > 1.12f) setFit(VideoFit.ZOOM) else if (scale < 0.9f) setFit(VideoFit.FIT)
-                        }
-                    })
-                    setOnTouchListener { _, event ->
-                        detector.onTouchEvent(event)
-                        when {
-                            event.actionMasked == MotionEvent.ACTION_DOWN -> {
-                                pinched = false
-                                false
-                            }
-                            // Don't let the end of a pinch count as a tap that toggles the controls.
-                            pinched || event.pointerCount > 1 -> true
-                            else -> false
-                        }
-                    }
-                }
-            },
-            update = {
-                it.resizeMode = fit.mode
-                applySubtitleStyle(it, subtitleStyle)
-            },
-        )
-
-        AnimatedVisibility(
-            visible = controlsVisible && started,
-            modifier = Modifier.align(Alignment.TopStart),
-            enter = fadeIn() + slideInVertically { -it / 2 },
-            exit = fadeOut() + slideOutVertically { -it / 2 },
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
-                Spacer(Modifier.width(12.dp))
-                Column(
-                    Modifier
-                        .weight(1f, fill = false)
-                        .widthIn(max = 520.dp)
-                        .glassDark(RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(req.name, style = GlassType.headline, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    req.subtitle?.let {
-                        Text(it, style = GlassType.footnote, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                GlassIconButton(fit.icon, "Video size: ${fit.label}", {
-                    setFit(VideoFit.entries[(fit.ordinal + 1) % VideoFit.entries.size])
-                })
-            }
-        }
-
-        AnimatedVisibility(
-            visible = fitHint != null,
-            modifier = Modifier.align(Alignment.Center),
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            Text(
-                fitHint.orEmpty(),
-                style = GlassType.headline,
-                color = Color.White,
-                modifier = Modifier.glassDark(CircleShape).padding(horizontal = 20.dp, vertical = 10.dp),
-            )
-        }
-
-        // Rebuffering a torrent mid-film: show how the download is doing.
-        if (error == null && started && isTorrent && buffering) {
-            Column(
-                Modifier
-                    .align(Alignment.Center)
-                    .widthIn(max = 360.dp)
-                    .glassDark(RoundedCornerShape(24.dp))
-                    .padding(horizontal = 22.dp, vertical = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Spinner()
-                Spacer(Modifier.height(10.dp))
-                Text("Buffering…", style = GlassType.headline, color = Color.White)
-                if (status != null && status.peers > 0) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "${status.peers} peer${if (status.peers == 1) "" else "s"} · ${formatRate(status.downloadRate)}",
-                        style = GlassType.footnote,
-                        color = TextSecondary,
-                    )
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = error == null && (starting || !started),
-            enter = fadeIn(),
-            exit = fadeOut(tween(600)),
-        ) {
-            LoadingScreen(req, isTorrent, status, onBack)
-        }
-
-        AnimatedVisibility(
-            visible = rescue != null && error == null,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
-        ) {
-            rescue?.let { next ->
-                Column(
-                    Modifier
-                        .padding(bottom = 96.dp)
-                        .widthIn(max = 460.dp)
-                        .glassDark(RoundedCornerShape(24.dp))
-                        .padding(18.dp),
-                ) {
-                    Text("This stream keeps buffering", style = GlassType.headline, color = Color.White)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Switch to another stream and carry on from here?\n${next.summary}",
-                        style = GlassType.footnote,
-                        color = TextSecondary,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GlassButton("Keep watching", onClick = onKeepStream, modifier = Modifier.weight(1f))
-                        GlassButton("Switch", onClick = { onSwitchStream(next) }, primary = true, modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-
-        error?.let { msg ->
-            Column(
-                Modifier
-                    .align(Alignment.Center)
-                    .widthIn(max = 420.dp)
-                    .glassDark(RoundedCornerShape(24.dp))
-                    .padding(22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("Playback problem", style = GlassType.title3, color = Color.White)
-                Spacer(Modifier.height(8.dp))
-                Text(msg, style = GlassType.subhead, color = TextSecondary)
-                Spacer(Modifier.height(16.dp))
-                val next = remember(msg) { StreamChoices.next(req.videoId) }
-                if (next != null) {
-                    GlassButton("Try the next best stream", onClick = { onSwitchStream(next) }, primary = true)
-                    Spacer(Modifier.height(4.dp))
-                    Text(next.summary, style = GlassType.caption, color = TextTertiary)
-                    Spacer(Modifier.height(10.dp))
-                    GlassButton("Choose another stream", onClick = onBack)
-                } else {
-                    GlassButton("Choose another stream", onClick = onBack, primary = true)
-                }
-            }
-        }
-    }
-}
-
-/** Subtitles follow the viewer's settings rather than the file's own styling. */
-@OptIn(UnstableApi::class)
-private fun applySubtitleStyle(view: PlayerView, style: SubtitleStyle) {
-    val subtitles = view.subtitleView ?: return
-    subtitles.setApplyEmbeddedStyles(false)
-    subtitles.setApplyEmbeddedFontSizes(false)
-    val boxed = style.background != SubtitleBackground.SHADOW
-    subtitles.setStyle(
-        CaptionStyleCompat(
-            style.textColor.argb,
-            style.background.argb,
-            android.graphics.Color.TRANSPARENT,
-            if (boxed) CaptionStyleCompat.EDGE_TYPE_NONE else CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-            android.graphics.Color.BLACK,
-            null,
-        )
-    )
-    subtitles.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.size.scale)
-}
-
-/** Full-screen loading state with the title's artwork while the stream gets ready. */
-@Composable
-private fun LoadingScreen(req: PlayRequest, isTorrent: Boolean, status: TorrentStatus?, onBack: () -> Unit) {
-    val transition = rememberInfiniteTransition(label = "loading")
-    val zoom by transition.animateFloat(
-        1.04f, 1.16f,
-        infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "zoom",
-    )
-    val sweep by transition.animateFloat(
-        0f, 1f,
-        infiniteRepeatable(tween(1_400, easing = FastOutSlowInEasing)),
-        label = "sweep",
-    )
-    val stage = when {
-        !isTorrent -> "Loading your stream…"
-        status == null || status.peers == 0 -> "Connecting to peers…"
-        !status.hasMetadata -> "Fetching torrent details…"
-        else -> "Buffering the first minutes…"
-    }
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AsyncImage(
-            model = req.background ?: req.poster,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { scaleX = zoom; scaleY = zoom }
-                .blur(8.dp),
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 0.92f),
-                        0.6f to Color.Black.copy(alpha = 0.6f),
-                        1f to Color.Black.copy(alpha = 0.3f),
-                    )
-                )
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.8f)))
-        )
-
-        GlassIconButton(
-            Icons.AutoMirrored.Rounded.ArrowBack,
-            "Back",
-            onBack,
-            modifier = Modifier.align(Alignment.TopStart).padding(horizontal = 24.dp, vertical = 16.dp),
-        )
-
-        Row(
-            Modifier
-                .align(Alignment.CenterStart)
-                .fillMaxWidth()
-                .padding(horizontal = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (req.poster != null) {
-                AsyncImage(
-                    model = req.poster,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .width(124.dp)
-                        .aspectRatio(2f / 3f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
-                )
-                Spacer(Modifier.width(28.dp))
-            }
-            Column(Modifier.widthIn(max = 540.dp)) {
-                Text("NOW PLAYING", style = GlassType.caption, color = TextSecondary)
-                Spacer(Modifier.height(4.dp))
-                Text(req.name, style = GlassType.title1, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                req.subtitle?.let {
-                    Text(it, style = GlassType.headline, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                req.streamTitle?.let {
-                    Spacer(Modifier.height(2.dp))
-                    Text(it.replace('\n', ' '), style = GlassType.footnote, color = TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.height(22.dp))
-                // An indeterminate bar: a highlight sweeping across a faint track.
-                Box(
-                    Modifier
-                        .widthIn(max = 360.dp)
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .drawWithContent {
-                            val w = size.width * 0.35f
-                            val x = (size.width + w) * sweep - w
-                            drawRect(
-                                Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Color.White, Color.Transparent),
-                                    startX = x,
-                                    endX = x + w,
-                                ),
-                            )
-                        }
-                )
-                Spacer(Modifier.height(12.dp))
-                Text(stage, style = GlassType.callout, color = Color.White)
-                if (isTorrent && status != null && status.peers > 0) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StatPill(Icons.Rounded.People, "${status.peers} peer${if (status.peers == 1) "" else "s"}")
-                        StatPill(Icons.Rounded.Speed, formatRate(status.downloadRate))
-                        if (status.downloaded > 0) StatPill(Icons.Rounded.Download, formatBytes(status.downloaded))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatPill(icon: ImageVector, text: String) {
-    Row(
-        Modifier
-            .glassDark(CircleShape)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = Color.White, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(text, style = GlassType.footnote, color = Color.White)
-    }
-}
-
-private fun formatRate(bytesPerSecond: Int): String = when {
-    bytesPerSecond >= 1024 * 1024 -> "%.1f MB/s".format(bytesPerSecond / (1024f * 1024f))
-    else -> "${bytesPerSecond / 1024} KB/s"
-}

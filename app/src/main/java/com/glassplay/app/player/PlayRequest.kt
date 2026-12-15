@@ -13,7 +13,6 @@ import com.glassplay.app.data.StreamItem
 import com.glassplay.app.data.SubtitleItem
 import com.glassplay.app.data.TorrentLink
 import com.glassplay.app.data.Video
-import com.glassplay.app.data.WatchEntry
 
 data class PlayRequest(
     val url: String,
@@ -86,13 +85,6 @@ data class PlayRequest(
             )
         }
 
-        fun fromEntry(e: WatchEntry): PlayRequest? {
-            val url = e.streamUrl ?: return null
-            return PlayRequest(
-                url, e.streamHeaders, e.streamTitle, e.metaId, e.type, e.name, e.poster, e.background,
-                e.videoId, e.season, e.episode, e.episodeTitle,
-            )
-        }
     }
 }
 
@@ -149,13 +141,6 @@ fun playDownload(context: Context, item: DownloadItem): Boolean {
             episodeTitle = item.episodeTitle,
         ).toIntent(context)
     )
-    return true
-}
-
-fun resumeEntry(context: Context, entry: WatchEntry): Boolean {
-    if (entry.completed) return false
-    val req = PlayRequest.fromEntry(entry) ?: return false
-    context.startActivity(req.toIntent(context))
     return true
 }
 

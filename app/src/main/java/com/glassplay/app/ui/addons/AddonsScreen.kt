@@ -1,6 +1,7 @@
 package com.glassplay.app.ui.addons
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,13 +13,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
@@ -48,22 +50,24 @@ import com.glassplay.app.data.InstalledAddon
 import com.glassplay.app.data.typeLabel
 import com.glassplay.app.ui.components.GlassButton
 import com.glassplay.app.ui.components.GlassDialog
+import com.glassplay.app.ui.components.GlassIconButton
 import com.glassplay.app.ui.components.GlassTextField
-import com.glassplay.app.ui.components.LargeTitle
-import com.glassplay.app.ui.components.SectionHeader
-import com.glassplay.app.ui.components.Spinner
+import com.glassplay.app.ui.components.SweepLine
+import com.glassplay.app.ui.components.Tag
 import com.glassplay.app.ui.components.noRippleClick
+import com.glassplay.app.ui.theme.Background
 import com.glassplay.app.ui.theme.Danger
 import com.glassplay.app.ui.theme.GlassType
+import com.glassplay.app.ui.theme.Hairline
 import com.glassplay.app.ui.theme.Ink
+import com.glassplay.app.ui.theme.LocalPalette
 import com.glassplay.app.ui.theme.TextSecondary
 import com.glassplay.app.ui.theme.TextTertiary
-import com.glassplay.app.ui.theme.glass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-fun AddonsScreen() {
+fun AddonsScreen(onBack: () -> Unit) {
     val addons by Graph.addons.installed.collectAsState()
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
@@ -85,54 +89,47 @@ fun AddonsScreen() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "Couldn't reach that link"
+                error = e.message ?: "That link didn't respond."
             } finally {
                 installing = false
             }
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 130.dp)) {
-        item(key = "title") { LargeTitle("Add-ons", caption = "Catalogs and streams") }
+    LazyColumn(Modifier.fillMaxSize().background(Background), contentPadding = PaddingValues(bottom = 48.dp)) {
+        item(key = "top") {
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 14.dp, end = 20.dp, top = 8.dp)) {
+                GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack, overArt = false)
+                Spacer(Modifier.height(18.dp))
+                Text("Add-ons", style = GlassType.display, color = Ink, modifier = Modifier.padding(start = 6.dp))
+                Text(
+                    "Add-ons supply the catalogs, details and streams. Ones built for Stremio work here too.",
+                    style = GlassType.subhead,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                )
+            }
+        }
 
         item(key = "install") {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .glass(RoundedCornerShape(26.dp))
-                    .padding(18.dp)
-            ) {
-                Text("Install from a link", style = GlassType.headline, color = Ink)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Paste an add-on's manifest link. Add-ons built for Stremio work here too.",
-                    style = GlassType.footnote,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(14.dp))
-                GlassTextField(
-                    value = url,
-                    onValueChange = { url = it; error = null },
-                    placeholder = "https://…/manifest.json",
-                    leading = Icons.Rounded.Link,
-                    imeAction = ImeAction.Go,
-                    keyboardType = KeyboardType.Uri,
-                    onSubmit = { fetch() },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(12.dp))
-                if (installing) {
-                    Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) { Spinner() }
-                } else {
-                    GlassButton(
-                        "Install",
-                        onClick = { fetch() },
-                        primary = true,
-                        icon = Icons.Rounded.Add,
-                        enabled = url.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
+            Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassTextField(
+                        value = url,
+                        onValueChange = { url = it; error = null },
+                        placeholder = "Paste a manifest link",
+                        leading = Icons.Rounded.Link,
+                        imeAction = ImeAction.Go,
+                        keyboardType = KeyboardType.Uri,
+                        onSubmit = { fetch() },
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(10.dp))
+                    GlassButton("Add", onClick = { fetch() }, primary = true, enabled = url.isNotBlank() && !installing, height = 52.dp)
+                }
+                if (installing) {
+                    Spacer(Modifier.height(12.dp))
+                    SweepLine(Modifier.fillMaxWidth())
                 }
                 error?.let {
                     Spacer(Modifier.height(10.dp))
@@ -141,23 +138,28 @@ fun AddonsScreen() {
             }
         }
 
-        item(key = "installed-title") { SectionHeader("Installed", subtitle = "${addons.size}") }
-
-        itemsIndexed(addons, key = { _, a -> a.transportUrl }) { index, addon ->
-            AddonCard(
-                addon = addon,
-                canMoveUp = index > 0,
-                onMoveUp = { Graph.addons.moveUp(addon.transportUrl) },
-                onRemove = { removeTarget = addon },
+        item(key = "installed-title") {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 30.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
+                Text("Installed", style = GlassType.title3, color = Ink, modifier = Modifier.weight(1f))
+                Text("${addons.size}", style = GlassType.footnote, color = TextTertiary)
+            }
+            Text(
+                "Details come from the first add-on that has them. Move the one you trust most to the top.",
+                style = GlassType.footnote,
+                color = TextTertiary,
+                modifier = Modifier.padding(horizontal = 20.dp),
             )
+            Spacer(Modifier.height(8.dp))
         }
 
-        item(key = "footer") {
-            Text(
-                "Add-ons are run by third parties. Details come from the first add-on in this list that has them, so move your preferred one up.",
-                style = GlassType.caption,
-                color = TextTertiary,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+        itemsIndexed(addons, key = { _, a -> a.transportUrl }) { index, addon ->
+            AddonRow(
+                addon = addon,
+                position = index + 1,
+                canMoveUp = index > 0,
+                modifier = Modifier.animateItem(),
+                onMoveUp = { Graph.addons.moveUp(addon.transportUrl) },
+                onRemove = { removeTarget = addon },
             )
         }
     }
@@ -170,7 +172,7 @@ fun AddonsScreen() {
                 Text(it, style = GlassType.subhead, color = TextSecondary, maxLines = 6, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.height(12.dp))
-            Text(provides(a), style = GlassType.footnote, color = TextTertiary)
+            Capabilities(a)
             Spacer(Modifier.height(20.dp))
             val alreadyInstalled = addons.any { it.manifest.id == a.manifest.id }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -191,23 +193,20 @@ fun AddonsScreen() {
 
     removeTarget?.let { a ->
         GlassDialog(onDismiss = { removeTarget = null }) {
-            Text("Remove ${a.manifest.name}?", style = GlassType.title3, color = Ink)
+            Text("Remove ${a.manifest.name}?", style = GlassType.title2, color = Ink)
             Spacer(Modifier.height(6.dp))
-            Text(
-                "Its catalogs and streams will disappear from GlassPlay. You can install it again any time.",
-                style = GlassType.subhead,
-                color = TextSecondary,
-            )
+            Text("Its catalogs and streams will disappear. You can add it again any time.", style = GlassType.subhead, color = TextSecondary)
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton("Cancel", onClick = { removeTarget = null }, modifier = Modifier.weight(1f))
+                GlassButton("Keep", onClick = { removeTarget = null }, modifier = Modifier.weight(1f))
                 GlassButton(
                     "Remove",
                     onClick = {
                         Graph.addons.remove(a.transportUrl)
                         removeTarget = null
                     },
-                    contentColor = Danger,
+                    fill = Danger,
+                    contentColor = Color.White,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -215,18 +214,25 @@ fun AddonsScreen() {
     }
 }
 
-private fun provides(a: InstalledAddon): String {
-    val parts = mutableListOf<String>()
-    val cats = a.manifest.catalogs.size
-    if (cats > 0) parts.add("$cats catalog${if (cats > 1) "s" else ""}")
-    if (a.hasResource("meta")) parts.add("details")
-    if (a.hasResource("stream")) parts.add("streams")
-    if (a.hasResource("subtitles")) parts.add("subtitles")
+/** What an add-on provides, as small tags. */
+@Composable
+private fun Capabilities(a: InstalledAddon) {
+    val parts = buildList {
+        val cats = a.manifest.catalogs.size
+        if (cats > 0) add("$cats catalog${if (cats > 1) "s" else ""}")
+        if (a.hasResource("meta")) add("Details")
+        if (a.hasResource("stream")) add("Streams")
+        if (a.hasResource("subtitles")) add("Subtitles")
+    }
     val types = a.manifest.types.joinToString(", ") { typeLabel(it) }
-    return listOfNotNull(
-        parts.takeIf { it.isNotEmpty() }?.joinToString(", ")?.let { "Provides $it" },
-        types.takeIf { it.isNotEmpty() }?.let { "for $it" },
-    ).joinToString(" ")
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            parts.forEach { Tag(it, color = TextSecondary) }
+        }
+        if (types.isNotEmpty()) {
+            Text("For $types", style = GlassType.caption, color = TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
 }
 
 @Composable
@@ -235,7 +241,7 @@ private fun AddonHeader(a: InstalledAddon) {
         AddonLogo(a, 52)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(a.manifest.name, style = GlassType.title3, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(a.manifest.name, style = GlassType.title2, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (a.manifest.version.isNotEmpty()) {
                 Text("Version ${a.manifest.version}", style = GlassType.footnote, color = TextTertiary)
             }
@@ -245,85 +251,50 @@ private fun AddonHeader(a: InstalledAddon) {
 
 @Composable
 private fun AddonLogo(a: InstalledAddon, size: Int) {
-    val shape = RoundedCornerShape((size * 0.28f).dp)
+    val shape = RoundedCornerShape((size * 0.26f).dp)
+    val p = LocalPalette.current
     Box(
-        Modifier
-            .size(size.dp)
-            .clip(shape)
-            .background(Ink.copy(alpha = 0.1f)),
+        Modifier.size(size.dp).clip(shape).background(p.surfaceHigh).border(0.5.dp, Hairline, shape),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            a.manifest.name.take(1).uppercase(),
-            style = GlassType.title2,
-            color = Ink,
-        )
+        Text(a.manifest.name.take(1).uppercase(), style = GlassType.title2, color = Ink)
         if (a.manifest.logo != null) {
-            AsyncImage(
-                model = a.manifest.logo,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
+            AsyncImage(model = a.manifest.logo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
     }
 }
 
 @Composable
-private fun AddonCard(addon: InstalledAddon, canMoveUp: Boolean, onMoveUp: () -> Unit, onRemove: () -> Unit) {
+private fun AddonRow(
+    addon: InstalledAddon,
+    position: Int,
+    canMoveUp: Boolean,
+    modifier: Modifier,
+    onMoveUp: () -> Unit,
+    onRemove: () -> Unit,
+) {
     Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 5.dp)
-            .glass(RoundedCornerShape(22.dp), 0.85f)
-            .padding(14.dp),
+        modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Text("$position", style = GlassType.title3.copy(fontFamily = com.glassplay.app.ui.theme.MarqueeFamily), color = TextTertiary, modifier = Modifier.width(24.dp))
         AddonLogo(addon, 46)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    addon.manifest.name,
-                    style = GlassType.headline,
-                    color = Ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (addon.manifest.version.isNotEmpty()) {
-                    Spacer(Modifier.width(6.dp))
-                    Text("v${addon.manifest.version}", style = GlassType.caption, color = TextTertiary)
-                }
-            }
+            Text(addon.manifest.name, style = GlassType.headline, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             addon.manifest.description?.let {
                 Text(it, style = GlassType.footnote, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.height(4.dp))
-            Text(provides(addon), style = GlassType.caption, color = TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.width(8.dp))
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (canMoveUp) {
-                SmallRoundButton(onMoveUp) {
-                    Icon(Icons.Rounded.KeyboardArrowUp, "Move up", tint = Ink, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            SmallRoundButton(onRemove) {
-                Icon(Icons.Rounded.Delete, "Remove", tint = Danger, modifier = Modifier.size(18.dp))
-            }
+        Spacer(Modifier.width(6.dp))
+        if (canMoveUp) {
+            SmallRoundButton(onMoveUp) { Icon(Icons.Rounded.KeyboardArrowUp, "Move up", tint = Ink, modifier = Modifier.size(20.dp)) }
         }
+        SmallRoundButton(onRemove) { Icon(Icons.Rounded.Delete, "Remove", tint = TextTertiary, modifier = Modifier.size(19.dp)) }
     }
 }
 
 @Composable
 private fun SmallRoundButton(onClick: () -> Unit, content: @Composable () -> Unit) {
-    Box(
-        Modifier
-            .size(36.dp)
-            .glass(CircleShape, 0.8f)
-            .noRippleClick(onClick),
-        contentAlignment = Alignment.Center,
-    ) { content() }
+    Box(Modifier.size(40.dp).clip(CircleShape).noRippleClick(onClick), contentAlignment = Alignment.Center) { content() }
 }
